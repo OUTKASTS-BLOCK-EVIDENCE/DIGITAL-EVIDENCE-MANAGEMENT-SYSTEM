@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS evidence(
           )),
     
     FOREIGN KEY (case_id)
-        References users(id)
+        References cases(id)
         ON DELETE RESTRICT,
 
     FOREIGN KEY (collected_by)

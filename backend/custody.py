@@ -192,6 +192,8 @@ def record_custody_event(
         print("Previous hash:", previous_hash)
         print("Event hash:", event_hash)
 
+        return event_hash
+
     except Exception:
         connection.rollback()
         raise
@@ -243,25 +245,6 @@ def show_custody_history(evidence_number, authenticated_user):
             ORDER BY custody_events.id
         """, (evidence_number,)).fetchall()
 
-        if not history:
-            print("No custody events recorded yet.")
-            return
-
-        print(f"\nCustody history for {evidence_number}:")
-
-        for event in history:
-            (
-                action, username, event_time, description,
-                evidence_hash, previous_hash, event_hash
-            ) = event
-
-            print("\nAction:", action)
-            print("User:", username)
-            print("Time:", event_time)
-            print("Description:", description or "None")
-            print("Evidence hash:", evidence_hash)
-            print("Previous hash:", previous_hash)
-            print("Event hash:", event_hash)
-
+        return history
     finally:
         connection.close()

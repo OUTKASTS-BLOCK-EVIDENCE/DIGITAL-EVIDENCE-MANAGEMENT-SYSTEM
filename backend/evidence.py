@@ -164,3 +164,5 @@ def register_evidence(
         outcome="SUCCESS"
     )
 
+    return evidence_id
+
