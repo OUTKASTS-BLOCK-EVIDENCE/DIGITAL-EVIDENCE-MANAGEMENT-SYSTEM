@@ -179,11 +179,17 @@ ROLE_PERMISSIONS = {
         "register_evidence",
         "access_evidence",
         "download_evidence",
+        "receive_evidence",
         "analyse_evidence",
+        "submit_forensic_reports",
+        "review_forensic_reports",
         "verify_integrity",
         "manage_custody",
+        "view_custody",
         "review_records",
-        "generate_court_reports"
+        "prepare_court_documents",
+        "generate_court_reports",
+        "manage_court_filings"
     },
 
     "INVESTIGATOR": {
@@ -191,25 +197,33 @@ ROLE_PERMISSIONS = {
         "register_evidence",
         "access_evidence",
         "download_evidence",
-        "manage_custody"
+        "manage_custody",
+        "view_custody",
+        "verify_integrity"
     },
 
     "FORENSIC EXAMINER": {
         "access_evidence",
         "download_evidence",
+        "receive_evidence",
         "analyse_evidence",
+        "submit_forensic_reports",
         "verify_integrity",
-        "manage_custody"
+        "manage_custody",
+        "view_custody"
     },
 
     "PROSECUTOR": {
         "access_evidence",
         "download_evidence",
+        "view_custody",
         "review_records",
-        "generate_court_reports"
+        "review_forensic_reports",
+        "prepare_court_documents",
+        "generate_court_reports",
+        "manage_court_filings"
     }
 }
-
 
 def has_permission(user, permission):
     """Check whether an authenticated user has a permission."""

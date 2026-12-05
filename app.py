@@ -3,7 +3,7 @@ import tempfile
 from pathlib import Path
 
 import streamlit as st
-from backend.cases import create_case, get_all_cases, update_case_status, get_case_activity
+from backend.cases import create_case, get_all_cases, update_case_status, get_case_activity, assign_user_to_case, get_case_assignments
 from backend.auth import(
    authenticate_user,
    has_permission,
@@ -21,6 +21,21 @@ from backend.integrity import verify_evidence
 from backend.custody import record_custody_event, show_custody_history
 from backend.time_utils import format_kenya_time
 from backend.dashboard import get_recent_activity
+from backend.forensic_reports import (
+    create_examination,
+    add_examination_finding,
+    get_examination_findings,
+    create_forensic_report,
+    complete_examination,
+    submit_forensic_report,
+    get_submitted_reports,
+    review_forensic_report,
+    revise_forensic_report,
+    get_examinations,
+    get_reportable_examination,
+    get_assigned_forensic_cases,
+    get_evidence_for_case
+)
 
 
 # Page configuration
@@ -231,10 +246,34 @@ def user_management(user):
     # Pending registrations
     st.subheader("Pending Registration Requests")
 
-    if not pending_users:
+    pending_search = st.text_input(
+    "Search pending users",
+    placeholder="Search by name or username...",
+    key="pending_user_search"
+)
+
+    pending_role_filter = st.selectbox(
+    "Filter by requested role",
+    ["ALL"] + roles,
+    key="pending_role_filter"
+)
+
+    filtered_pending_users = [
+    account for account in pending_users
+    if (
+        pending_search.lower() in account["full_name"].lower()
+        or pending_search.lower() in account["username"].lower()
+    )
+    and (
+        pending_role_filter == "ALL"
+        or account["requested_role"] == pending_role_filter
+    )
+]
+
+    if not filtered_pending_users:
         st.info("There are no pending registration requests.")
     else:
-        for account in pending_users:
+        for account in filtered_pending_users:
             with st.expander(
                 f"{account['full_name']} — {account['username']}"
             ):
@@ -294,10 +333,51 @@ def user_management(user):
     # Existing accounts
     st.subheader("Manage Existing Accounts")
 
-    if not approved_users and not deactivated_users:
+    existing_search = st.text_input(
+    "Search existing users",
+    placeholder="Search by name or username...",
+    key="existing_user_search"
+)
+
+    filter_col1, filter_col2 = st.columns(2)
+
+    with filter_col1:
+         existing_role_filter = st.selectbox(
+         "Filter by role",
+        ["ALL"] + roles,
+        key="existing_role_filter"
+    )
+
+    with filter_col2:
+      existing_status_filter = st.selectbox(
+        "Filter by account status",
+        ["ALL", "APPROVED", "DEACTIVATED"],
+        key="existing_status_filter"
+    )
+
+    existing_accounts = approved_users + deactivated_users
+
+    filtered_existing_accounts = [
+        account for account in existing_accounts
+    if (
+        existing_search.lower() in account["full_name"].lower()
+        or existing_search.lower() in account["username"].lower()
+    )
+    and (
+        existing_role_filter == "ALL"
+        or account["role"] == existing_role_filter
+    )
+    and (
+        existing_status_filter == "ALL"
+        or account["account_status"] == existing_status_filter
+    )
+]
+
+
+    if not filtered_existing_accounts:
         st.info("There are no existing approved accounts.")
     else:
-        for account in approved_users + deactivated_users:
+        for account in filtered_existing_accounts:
             with st.expander(
                 f"{account['full_name']} — {account['username']} "
                 f"({account['account_status']})"
@@ -377,8 +457,21 @@ def user_management(user):
 
     # Rejected registrations are retained for record keeping
     st.subheader("Rejected Registrations")
+    rejected_search = st.text_input(
+    "Search rejected registrations",
+    placeholder="Search by name or username...",
+    key="rejected_user_search"
+)
 
-    if rejected_users:
+    filtered_rejected_users = [
+      account for account in rejected_users
+      if (
+        rejected_search.lower() in account["full_name"].lower()
+        or rejected_search.lower() in account["username"].lower()
+    )
+]
+
+    if filtered_rejected_users:
         st.dataframe(
             [
                 {
@@ -388,7 +481,7 @@ def user_management(user):
                     "Requested Role": account["requested_role"],
                     "Status": account["account_status"]
                 }
-                for account in rejected_users
+                for account in filtered_rejected_users
             ],
             use_container_width=True,
             hide_index=True
@@ -1212,6 +1305,166 @@ def help_centre(user):
     st.caption("DEMS | Digital Evidence Management System")
 
 
+
+def case_assignments_page(user):
+    st.title("Case Assignments")
+    st.caption("Assign approved personnel to investigation cases.")
+
+    try:
+        cases = get_all_cases(user)
+        users = get_users(user, account_status="APPROVED")
+
+        # Only show active, approved users.
+        users = [
+            account for account in users
+            if account["is_active"] == 1
+        ]
+
+        if not cases:
+            st.info("There are no cases available.")
+            return
+
+        # Search cases.
+        case_search = st.text_input(
+            "Search cases",
+            placeholder="Enter a case number or title...",
+            key="assignment_case_search"
+        )
+
+        filtered_cases = [
+            case for case in cases
+            if (
+                case_search.lower() in case[1].lower()
+                or case_search.lower() in case[2].lower()
+            )
+        ]
+
+        if not filtered_cases:
+            st.warning("No cases match your search.")
+            return
+
+        case_options = {
+            f"{case[1]} — {case[2]}": case[1]
+            for case in filtered_cases
+        }
+
+        selected_case_label = st.selectbox(
+            "Select case",
+            list(case_options.keys())
+        )
+
+        selected_case_number = case_options[selected_case_label]
+
+        st.divider()
+        st.subheader("Assign a user")
+
+        # Select assignment role.
+        assignment_roles = [
+            "INVESTIGATOR",
+            "FORENSIC EXAMINER",
+            "PROSECUTOR"
+        ]
+
+        selected_role = st.selectbox(
+            "Assignment role",
+            assignment_roles,
+            key="assignment_role_filter"
+        )
+
+        # Search users.
+        user_search = st.text_input(
+            "Search users",
+            placeholder="Search by full name or username...",
+            key="assignment_user_search"
+        )
+
+        eligible_users = [
+            account for account in users
+            if (
+                account["role"] == selected_role
+                and (
+                    user_search.lower() in account["full_name"].lower()
+                    or user_search.lower() in account["username"].lower()
+                )
+            )
+        ]
+
+        if eligible_users:
+            user_options = {
+                f'{account["full_name"]} ({account["username"]})':
+                account["username"]
+                for account in eligible_users
+            }
+
+            with st.form("case_assignment_form"):
+                selected_user_label = st.selectbox(
+                    "Select user",
+                    list(user_options.keys())
+                )
+
+                submitted = st.form_submit_button(
+                    "Assign user",
+                    type="primary"
+                )
+
+            if submitted:
+                try:
+                    assignment_id = assign_user_to_case(
+                        selected_case_number,
+                        user_options[selected_user_label],
+                        selected_role,
+                        user
+                    )
+
+                    st.success(
+                        f"User assigned successfully. "
+                        f"Assignment ID: {assignment_id}"
+                    )
+                    st.rerun()
+
+                except Exception as error:
+                    st.error(f"Assignment failed: {error}")
+
+        else:
+            st.info(
+                f"No active approved {selected_role} users "
+                f"match your search."
+            )
+
+        # Display current assignments.
+        st.divider()
+        st.subheader("Current case assignments")
+
+        assignments = get_case_assignments(
+            selected_case_number,
+            user
+        )
+
+        if assignments:
+            assignment_data = [
+                {
+                    "Username": row[1],
+                    "Full Name": row[2],
+                    "Role": row[3],
+                    "Assigned At": format_kenya_time(row[4]),
+                    "Status": row[5]
+                }
+                for row in assignments
+            ]
+
+            st.dataframe(
+                assignment_data,
+                use_container_width=True,
+                hide_index=True
+            )
+        else:
+            st.info(
+                "No users have been assigned to this case yet."
+            )
+
+    except Exception as error:
+        st.error(f"Unable to load case assignments: {error}")
+
 def navigate_to_page(page):
     st.session_state["navigation"] = page
 
@@ -1390,16 +1643,523 @@ def apply_custom_styles():
              font-size: 16px !important;
         }
 
+        /* =====================================
+        LAYOUT AND SCREEN FIT
+        ===================================== */
+
+        /* Reduce unnecessary top whitespace */
+        [data-testid="stMainBlockContainer"] {
+            padding-top: 1.5rem !important;
+            padding-bottom: 2rem !important;
+        }
+
+        /* Make sidebar navigation more compact */
+        [data-testid="stSidebar"] [data-testid="stRadio"] label {
+             padding: 7px 10px !important;
+             margin: 2px 0 !important;
+             border-radius: 8px;
+        }
+
+        /* Slightly reduce navigation text */
+        [data-testid="stSidebar"] [data-testid="stRadio"] p {
+             font-size: 15px !important;
+        }
+
+        /* Compact sidebar navigation */
+        [data-testid="stSidebar"] [data-testid="stRadio"] {
+        padding-top: 2px !important;
+        }
+
+        [data-testid="stSidebar"] [data-testid="stRadio"] label {
+            display: flex;
+            align-items: center;
+            padding: 5px 10px !important;
+            margin: 1px 0 !important;
+            border-radius: 8px;
+            min-height: 36px;
+        }
+
+        [data-testid="stSidebar"] [data-testid="stRadio"] p {
+             font-size: 14px !important;
+             margin: 0 !important;
+        }
+
         </style>
     """, unsafe_allow_html=True)
+
+
+
+def forensic_examination_page(user):
+    st.title("Forensic Examination")
+    st.write(
+        "Create and manage forensic examinations "
+        "of registered digital evidence."
+    )
+
+
+    st.subheader("Existing Examinations")
+
+    try:
+        examinations = get_examinations(user)
+
+        if examinations:
+           for examination in examinations:
+              (
+                examination_id,
+                case_number,
+                evidence_number,
+                title,
+                examiner,
+                status,
+                created_at
+             ) = examination
+
+              with st.expander(
+                f"{title} — {status}"
+              ):
+                st.write(f"**Examination ID:** {examination_id}")
+                st.write(f"**Case:** {case_number}")
+                st.write(f"**Evidence:** {evidence_number}")
+                st.write(f"**Examiner:** {examiner}")
+                st.write(f"**Created:** {created_at}")
+
+        else:
+             st.info("No examinations found.")
+
+    except Exception as error:
+        st.error(f"Could not load examinations: {error}")
+
+    
+    st.divider()
+
+    
+    st.subheader("Create New Examination")
+
+    with st.form("create_examination_form"):
+
+        
+        try:
+            assigned_cases = get_assigned_forensic_cases(user)
+
+            case_options = {
+                f"{case[0]} — {case[1]}": case[0]
+                for case in assigned_cases
+            }
+
+            selected_case = st.selectbox(
+                "Search and select Case",
+                options=list(case_options.keys()),
+                index=None,
+                placeholder="Type to search cases...",
+                key="examination_case"
+            )
+
+            case_number = (
+                case_options[selected_case]
+                if selected_case else None
+            )
+
+            evidence_options = {}
+
+            if case_number:
+                case_evidence = get_evidence_for_case(
+                    case_number, user
+                )
+
+                evidence_options = {
+                    f"{item[0]} — {item[1]}": item[0]
+                    for item in case_evidence
+                }
+
+            selected_evidence = st.selectbox(
+                "Search and select Evidence",
+                options=list(evidence_options.keys()),
+                index=None,
+                placeholder="Select a case first, then search evidence...",
+                disabled=not case_number or not evidence_options,
+                key="examination_evidence"
+            )
+
+            evidence_number = (
+                evidence_options[selected_evidence]
+                if selected_evidence else None
+            )
+
+            if case_number and not evidence_options:
+                st.warning(
+                    "No registered evidence was found for this case."
+                )
+
+        except Exception as error:
+            st.error(f"Could not load cases or evidence: {error}")
+            case_number = None
+            evidence_number = None
+
+
+        examination_title = st.text_input(
+            "Examination Title"
+        )
+
+        examination_scope = st.text_area(
+            "Examination Scope"
+        )
+
+        objective = st.text_area(
+            "Examination Objective"
+        )
+
+        methods = st.text_area(
+            "Methods Used"
+        )
+
+        tools_used = st.text_area(
+            "Tools Used"
+        )
+
+        procedure = st.text_area(
+            "Examination Procedure"
+        )
+
+        submitted = st.form_submit_button(
+            "Create Examination",
+            use_container_width=True
+        )
+
+        if submitted:
+         if not case_number or not evidence_number:
+           st.error("Please select both a case and its evidence.")
+         else:
+        # Keep your existing create_examination() call here.
+
+          if submitted:
+             if not case_number or not evidence_number:
+              st.error("Please select both a case and its evidence.")
+
+             else:
+                try:
+                   examination_id = create_examination(
+                    case_number,
+                    evidence_number,
+                    examination_title,
+                    examination_scope,
+                    objective,
+                    methods,
+                    tools_used,
+                    procedure,
+                    user
+                )
+
+                   st.success(
+                    f"Examination created successfully. "
+                    f"Examination ID: {examination_id}"
+                )
+
+                except Exception as error:
+                   st.error(str(error))
+
+    st.divider()
+
+    st.subheader("Record Examination Findings")
+
+    
+    st.divider()
+
+    st.subheader("Record Examination Findings")
+
+    try:
+        examinations = get_examinations(user)
+
+        examiner_examinations = [
+            examination
+            for examination in examinations
+            if examination[5] == "IN_PROGRESS"
+            and examination[4] == user["username"]
+        ]
+
+        if examiner_examinations:
+
+            examination_options = {
+                f"{exam[0]} - {exam[3]} ({exam[2]})": exam[0]
+                for exam in examiner_examinations
+            }
+
+            with st.form("record_finding_form"):
+
+                selected_examination = st.selectbox(
+                   "Search and select examination",
+                   options=list(examination_options.keys()),
+                   index=None,
+                   placeholder="Type to search examinations..."
+               )
+
+                finding_title = st.text_input(
+                    "Finding Title",
+                    placeholder="e.g. Deleted document recovered"
+                )
+
+                finding_details = st.text_area(
+                    "Finding Details",
+                    placeholder="Describe the observation, analysis and results..."
+                )
+
+                finding_submitted = st.form_submit_button(
+                    "Save Finding",
+                    use_container_width=True
+                )
+
+            if finding_submitted:
+                try:
+                    examination_id = examination_options[
+                        selected_examination
+                    ]
+
+                    finding_id = add_examination_finding(
+                        examination_id,
+                        finding_title,
+                        finding_details,
+                        user
+                    )
+
+                    st.success(
+                        f"Finding recorded successfully. Finding ID: {finding_id}"
+                    )
+
+                except Exception as error:
+                    st.error(str(error))
+
+        else:
+            st.info(
+                "You have no examinations currently in progress. "
+                "Create an examination before recording findings."
+            )
+
+    except Exception as error:
+        st.error(f"Could not load examinations: {error}")
+
+    
+    st.divider()
+
+    st.subheader("Existing Examination Findings")
+
+    try:
+        examinations = get_examinations(user)
+
+        if examinations:
+            examination_options = {
+                f"{exam[0]} - {exam[3]} ({exam[2]})": exam[0]
+                for exam in examinations
+                if exam[4] == user["username"]
+            }
+
+            if examination_options:
+
+                selected_examination = st.selectbox(
+                    "Choose an examination to view its findings",
+                    options=list(examination_options.keys()),
+                    key="view_findings_examination"
+                )
+
+                examination_id = examination_options[
+                    selected_examination
+                ]
+
+                findings = get_examination_findings(
+                    examination_id,
+                    user
+                )
+                search_query = st.text_input(
+                "Search findings",
+                placeholder="Search by finding title or details...",
+                key="finding_search"
+                )
+
+                if search_query:
+                   findings = [
+                   finding
+                   for finding in findings
+                   if search_query.lower() in finding[1].lower()
+                   or search_query.lower() in finding[2].lower()
+                ]
+
+                if findings:
+                   st.caption(f"{len(findings)} finding(s) found")
+
+                   for finding in findings:
+                     (
+                      finding_id,
+                      finding_title,
+                      finding_details,
+                      created_at
+                   )  = finding
+ 
+                   with st.expander(finding_title):
+                         st.write(f"**Finding ID:** {finding_id}")
+                         st.write(finding_details)
+                         st.caption(f"Recorded: {created_at}")
+
+                else:
+                    st.info("No matching findings found.")
+
+            else:
+                st.info("No examinations are available.")
+
+        else:
+            st.info("No examinations found.")
+
+    except Exception as error:
+        st.error(f"Could not retrieve findings: {error}")
+
+    
+    st.divider()
+
+    st.subheader("Complete Examination")
+
+    try:
+        examinations = get_examinations(user)
+
+        completable_examinations = [
+            exam for exam in examinations
+            if exam[5] == "IN_PROGRESS"
+            and exam[4] == user["username"]
+        ]
+
+        if completable_examinations:
+
+            examination_options = {
+                f"{exam[0]} - {exam[3]} ({exam[2]})": exam[0]
+                for exam in completable_examinations
+            }
+
+            selected_completion = st.selectbox(
+                "Search and select examination to complete",
+                options=list(examination_options.keys()),
+                index=None,
+                placeholder="Type to search examinations...",
+                key="complete_examination_select"
+            )
+
+            if selected_completion:
+
+                st.warning(
+                    "Completing an examination will change its status "
+                    "to COMPLETED. You will no longer be able to add findings."
+                )
+
+                if st.button(
+                    "Complete Examination",
+                    use_container_width=True,
+                    type="primary"
+                ):
+                    examination_id = examination_options[
+                        selected_completion
+                    ]
+
+                    try:
+                        complete_examination(
+                            examination_id,
+                            user
+                        )
+
+                        st.success(
+                            "Examination completed successfully."
+                        )
+                        st.rerun()
+
+                    except Exception as error:
+                        st.error(str(error))
+
+        else:
+            st.info(
+                "You have no examinations currently in progress."
+            )
+
+    except Exception as error:
+        st.error(
+            f"Could not load examinations: {error}"
+        )
+
+
+    st.subheader("Generate Forensic Report")
+
+    try:
+        reportable_examinations = get_reportable_examinations(user)
+
+        if reportable_examinations:
+
+          examination_options = {
+            f"{exam[0]} - {exam[3]} ({exam[2]})": exam[0]
+            for exam in reportable_examinations
+        }
+
+        selected_report_examination = st.selectbox(
+            "Search and select completed examination",
+            options=list(examination_options.keys()),
+            index=None,
+            placeholder="Search examinations...",
+            key="report_examination"
+        )
+
+        if selected_report_examination:
+
+            with st.form("create_forensic_report_form"):
+
+                findings_summary = st.text_area(
+                    "Findings Summary",
+                    placeholder="Summarise the important examination findings..."
+                )
+
+                limitations = st.text_area(
+                    "Limitations",
+                    placeholder="Describe any limitations encountered..."
+                )
+
+                conclusion = st.text_area(
+                    "Conclusion",
+                    placeholder="State the conclusions supported by the examination..."
+                )
+
+                report_submitted = st.form_submit_button(
+                    "Create Forensic Report",
+                    use_container_width=True
+                )
+
+            if report_submitted:
+                try:
+                    examination_id = examination_options[
+                        selected_report_examination
+                    ]
+
+                    report = create_forensic_report(
+                        examination_id,
+                        findings_summary,
+                        limitations,
+                        conclusion,
+                        user
+                    )
+
+                    st.success(
+                        f"Report created successfully! "
+                        f"Reference: {report['report_reference']} "
+                        f"| Version: {report['version']} "
+                        f"| Status: {report['status']}"
+                    )
+
+                except Exception as error:
+                    st.error(str(error))
+
+        else:
+           st.info(
+            "No completed examinations are available for report generation."
+        )
+
+    except Exception as error:
+       st.error(f"Could not load examinations: {error}")
 
 
 def dashboard():
     apply_custom_styles()
     user = st.session_state.authenticated_user
     role = user["role"]
-    # Appearance settings
-    apply_custom_styles()
 
 
    
@@ -1409,7 +2169,7 @@ def dashboard():
             display:flex;
             align-items:center;
             gap:12px;
-            padding:18px 5px 30px 5px;
+            padding:8px 5px 16px 5px;
         ">
             <div style="
                 background:#2563EB;
@@ -1448,6 +2208,9 @@ def dashboard():
     if has_permission(user, "verify_integrity"):
        pages.append(":material/shield: Integrity Verification")
 
+    if has_permission(user, "analyse_evidence"):
+       pages.append(":material/biotech: Forensic Examination")
+
     if (
        has_permission(user, "manage_custody")
        or has_permission(user, "access_evidence")
@@ -1463,6 +2226,7 @@ def dashboard():
 
     if has_permission(user, "manage_users"):
        pages.append(":material/group: User Management")
+       pages.append(":material/assignment_ind: Case Assignments")
 
 
 # Sidebar navigation
@@ -1476,6 +2240,9 @@ def dashboard():
     if selected_page == ":material/group: User Management":
        user_management(user)
        return
+    elif selected_page == ":material/assignment_ind: Case Assignments":
+         case_assignments_page(user)
+         return
 
     elif selected_page == ":material/folder: Case Management":
          case_management(user)
@@ -1503,6 +2270,9 @@ def dashboard():
 
     elif selected_page == ":material/help_outline: Help & FAQ":
          help_centre(user)
+         return
+    elif selected_page == ":material/biotech: Forensic Examination":
+         forensic_examination_page(user)
          return
 
 # Dashboard is the default landing page.
