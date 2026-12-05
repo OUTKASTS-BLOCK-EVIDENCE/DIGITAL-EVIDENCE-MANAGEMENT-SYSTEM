@@ -32,9 +32,12 @@ from backend.forensic_reports import (
     review_forensic_report,
     revise_forensic_report,
     get_examinations,
-    get_reportable_examination,
+    get_reportable_examinations,
     get_assigned_forensic_cases,
-    get_evidence_for_case
+    get_evidence_for_case,
+    get_forensic_report,
+    get_report_for_examination
+    
 )
 
 
@@ -279,7 +282,10 @@ def user_management(user):
             ):
                 st.write(f"**User ID:** {account['id']}")
                 st.write(f"**Requested role:** {account['requested_role']}")
-                st.write(f"**Registration date:** {account['created_at']}")
+                st.write(
+                         f"**Registration date:** "
+                         f"{format_kenya_time(account['created_at'])}"
+                        )
 
                 with st.form(f"approve_form_{account['id']}"):
                     assigned_role = st.selectbox(
@@ -891,13 +897,15 @@ def evidence_access(user):
             st.write("**File Type:**", metadata["file_type"])
 
         with col2:
-            st.write("**Collected By:**", metadata["collected_by"])
+            st.write("**Collected By:**", format_kenya_time(metadata["collected_by"]))
             st.write(
                 "**Collected At:**",
                 format_kenya_time(metadata["collected_at"])
             )
             st.write("**Status:**", metadata["status"])
-            st.write("**Created At:**", metadata["created_at"])
+            st.write("**Created At:**",
+                     format_kenya_time(metadata["created_at"])
+                     )
 
         st.write(
             "**Description:**",
@@ -1106,7 +1114,7 @@ def chain_of_custody(user):
                             {
                                 "Action": event[0],
                                 "Performed By": event[1],
-                                "Timestamp (UTC)": event[2],
+                                "Timestamp (EAT)": format_kenya_time(event[2]),
                                 "Description": event[3],
                                 "Evidence Hash": event[4],
                                 "Previous Hash": event[5],
@@ -1172,7 +1180,7 @@ def case_activity(user):
                             "Username": event[0],
                             "Action": event[1],
                             "Details": event[2],
-                            "Timestamp (UTC)": event[3],
+                            "Timestamp (EAT)": format_kenya_time(event[3]),
                             "Outcome": event[4]
                         }
                         for event in activity
@@ -1721,7 +1729,8 @@ def forensic_examination_page(user):
                 st.write(f"**Case:** {case_number}")
                 st.write(f"**Evidence:** {evidence_number}")
                 st.write(f"**Examiner:** {examiner}")
-                st.write(f"**Created:** {created_at}")
+                st.write(f"**Created:** {format_kenya_time(created_at)}"
+                         )
 
         else:
              st.info("No examinations found.")
@@ -1735,66 +1744,66 @@ def forensic_examination_page(user):
     
     st.subheader("Create New Examination")
 
-    with st.form("create_examination_form"):
-
-        
-        try:
-            assigned_cases = get_assigned_forensic_cases(user)
-
-            case_options = {
-                f"{case[0]} — {case[1]}": case[0]
-                for case in assigned_cases
-            }
-
-            selected_case = st.selectbox(
-                "Search and select Case",
-                options=list(case_options.keys()),
-                index=None,
-                placeholder="Type to search cases...",
-                key="examination_case"
-            )
-
-            case_number = (
-                case_options[selected_case]
-                if selected_case else None
-            )
-
-            evidence_options = {}
-
-            if case_number:
-                case_evidence = get_evidence_for_case(
-                    case_number, user
-                )
-
-                evidence_options = {
-                    f"{item[0]} — {item[1]}": item[0]
-                    for item in case_evidence
+    try:
+                assigned_cases = get_assigned_forensic_cases(user)
+    
+                case_options = {
+                    f"{case[0]} — {case[1]}": case[0]
+                    for case in assigned_cases
                 }
-
-            selected_evidence = st.selectbox(
-                "Search and select Evidence",
-                options=list(evidence_options.keys()),
-                index=None,
-                placeholder="Select a case first, then search evidence...",
-                disabled=not case_number or not evidence_options,
-                key="examination_evidence"
-            )
-
-            evidence_number = (
-                evidence_options[selected_evidence]
-                if selected_evidence else None
-            )
-
-            if case_number and not evidence_options:
-                st.warning(
-                    "No registered evidence was found for this case."
+    
+                selected_case = st.selectbox(
+                    "Search and select Case",
+                    options=list(case_options.keys()),
+                    index=None,
+                    placeholder="Type to search cases...",
+                    key="examination_case"
                 )
+    
+                case_number = (
+                    case_options[selected_case]
+                    if selected_case else None
+                )
+    
+                evidence_options = {}
+    
+                if case_number:
+                    case_evidence = get_evidence_for_case(
+                        case_number, user
+                    )
+    
+                    evidence_options = {
+                        f"{item[0]} — {item[1]}": item[0]
+                        for item in case_evidence
+                    }
+    
+                selected_evidence = st.selectbox(
+                    "Search and select Evidence",
+                    options=list(evidence_options.keys()),
+                    index=None,
+                    placeholder="Select a case first, then search evidence...",
+                    disabled=not case_number or not evidence_options,
+                    key="examination_evidence"
+                )
+    
+                evidence_number = (
+                    evidence_options[selected_evidence]
+                    if selected_evidence else None
+                )
+    
+                if case_number and not evidence_options:
+                    st.warning(
+                        "No registered evidence was found for this case."
+                    )
+    
+    except Exception as error:
+                st.error(f"Could not load cases or evidence: {error}")
+                case_number = None
+                evidence_number = None
+    
+    
 
-        except Exception as error:
-            st.error(f"Could not load cases or evidence: {error}")
-            case_number = None
-            evidence_number = None
-
+    with st.form("create_examination_form"):
 
         examination_title = st.text_input(
             "Examination Title"
@@ -1995,7 +2004,7 @@ def forensic_examination_page(user):
                    with st.expander(finding_title):
                          st.write(f"**Finding ID:** {finding_id}")
                          st.write(finding_details)
-                         st.caption(f"Recorded: {created_at}")
+                         st.caption(f"Recorded: {format_kenya_time(created_at)}")
 
                 else:
                     st.info("No matching findings found.")
@@ -2155,6 +2164,77 @@ def forensic_examination_page(user):
     except Exception as error:
        st.error(f"Could not load examinations: {error}")
 
+    st.divider()
+
+    
+    st.subheader("View Forensic Reports")
+
+    try:
+        examinations = get_examinations(user)
+
+        report_options = {}
+
+        for exam in examinations:
+            if exam[4] == user["username"]:
+                report = get_report_for_examination(
+                    exam[0],
+                    user
+                )
+
+                if report:
+                    report_options[
+                        f"{exam[0]} - {exam[3]} ({exam[2]})"
+                    ] = report[0]
+
+        if report_options:
+            selected_report = st.selectbox(
+                "Search examinations with reports",
+                options=list(report_options.keys()),
+                index=None,
+                placeholder="Search examinations...",
+                key="forensic_viewer_report_select"
+            )
+
+            if selected_report:
+                report_id = report_options[selected_report]
+
+                report_data = get_forensic_report(
+                    report_id,
+                    user
+                )
+
+                st.markdown(
+                    f"**Report Reference:** {report_data['report_reference']}"
+                )
+                st.markdown(
+                    f"**Status:** {report_data['status']}"
+                )
+                st.markdown(
+                    f"**Version:** {report_data['current_version']}"
+                )
+
+                version = report_data["version"]
+
+                if version:
+                    st.markdown("### Findings Summary")
+                    st.write(version[1])
+
+                    st.markdown("### Limitations")
+                    st.write(version[2])
+
+                    st.markdown("### Conclusion")
+                    st.write(version[3])
+
+                    st.caption(
+                        f"Version created: {format_kenya_time(version[4])}"
+                    )
+
+        else:
+            st.info("You have no examinations with existing reports.")
+
+    except Exception as error:
+        st.error(f"Could not load forensic reports: {error}")
+
 
 def dashboard():
     apply_custom_styles()
@@ -2236,46 +2316,6 @@ def dashboard():
     key="navigation"
 )
 
-# Page routing
-    if selected_page == ":material/group: User Management":
-       user_management(user)
-       return
-    elif selected_page == ":material/assignment_ind: Case Assignments":
-         case_assignments_page(user)
-         return
-
-    elif selected_page == ":material/folder: Case Management":
-         case_management(user)
-         return
-
-    elif selected_page == ":material/upload_file: Evidence Registration":
-         evidence_registration(user)
-         return
-
-    elif selected_page == ":material/search: Evidence Access":
-         evidence_access(user)
-         return
-
-    elif selected_page == ":material/shield: Integrity Verification":
-         integrity_verification(user)
-         return
-
-    elif selected_page == ":material/account_tree: Chain of Custody":
-         chain_of_custody(user)
-         return
-
-    elif selected_page == ":material/history: Case Activity":
-         case_activity(user)
-         return
-
-    elif selected_page == ":material/help_outline: Help & FAQ":
-         help_centre(user)
-         return
-    elif selected_page == ":material/biotech: Forensic Examination":
-         forensic_examination_page(user)
-         return
-
-# Dashboard is the default landing page.
 
 
     # User profile
@@ -2322,7 +2362,48 @@ def dashboard():
         st.session_state.authenticated_user = None
         st.rerun()
 
-    
+
+# Page routing
+    if selected_page == ":material/group: User Management":
+       user_management(user)
+       return
+    elif selected_page == ":material/assignment_ind: Case Assignments":
+         case_assignments_page(user)
+         return
+
+    elif selected_page == ":material/folder: Case Management":
+         case_management(user)
+         return
+
+    elif selected_page == ":material/upload_file: Evidence Registration":
+         evidence_registration(user)
+         return
+
+    elif selected_page == ":material/search: Evidence Access":
+         evidence_access(user)
+         return
+
+    elif selected_page == ":material/shield: Integrity Verification":
+         integrity_verification(user)
+         return
+
+    elif selected_page == ":material/account_tree: Chain of Custody":
+         chain_of_custody(user)
+         return
+
+    elif selected_page == ":material/history: Case Activity":
+         case_activity(user)
+         return
+
+    elif selected_page == ":material/help_outline: Help & FAQ":
+         help_centre(user)
+         return
+    elif selected_page == ":material/biotech: Forensic Examination":
+         forensic_examination_page(user)
+         return
+
+
+  # Dashboard is the default landing page.  
     
     # Dashboard landing page
     st.title("DEMS Dashboard")
@@ -2439,7 +2520,7 @@ def dashboard():
 
             for activity in activities:
                 activity_rows.append({
-                    "Date & Time": activity["timestamp"],
+                    "Date & Time": format_kenya_time(activity["timestamp"]),
                     "User": activity["username"],
                     "Action": activity["action"].replace("_", " ").title(),
                     "Resource": activity["resource_number"] or activity["resource_type"] or "—",

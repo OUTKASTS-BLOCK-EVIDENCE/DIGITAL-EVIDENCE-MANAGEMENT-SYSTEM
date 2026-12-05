@@ -2,6 +2,7 @@
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
+from backend.time_utils import format_kenya_time
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -112,7 +113,7 @@ def show_audit_logs():
             print("Resource type:", resource_type or "None")
             print("Resource ID:", resource_id or "None")
             print("Details:", details or "None")
-            print("Timestamp:", timestamp)
+            print("Timestamp:", format_kenya_time(timestamp))
             print("Outcome:", outcome)
 
     finally:
