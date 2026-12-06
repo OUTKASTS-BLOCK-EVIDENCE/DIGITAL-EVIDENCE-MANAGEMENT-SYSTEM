@@ -36,7 +36,8 @@ from backend.forensic_reports import (
     get_assigned_forensic_cases,
     get_evidence_for_case,
     get_forensic_report,
-    get_report_for_examination
+    get_report_for_examination,
+    get_draft_forensic_reports
     
 )
 
@@ -2167,6 +2168,98 @@ def forensic_examination_page(user):
     st.divider()
 
     
+    st.divider()
+    st.subheader("Submit Forensic Report")
+    st.write(
+      "Submit completed forensic reports to the assigned prosecutor for review."
+    )
+    
+    selected_draft = None
+    try:
+       draft_reports = get_draft_forensic_reports(user)
+
+       if draft_reports:
+         report_options = {
+            f"{report[1]} — {report[6]} ({report[4]})": report[0]
+            for report in draft_reports
+        }
+
+         selected_draft = st.selectbox(
+            "Search and select a draft report",
+            options=list(report_options.keys()),
+            index=None,
+            placeholder="Search your draft reports...",
+            key="examiner_draft_report_select"
+        )
+
+       if selected_draft:
+            report_id = report_options[selected_draft]
+
+            report_data = get_forensic_report(report_id, user)
+
+            st.markdown("### Report Preview")
+
+            st.write(
+                f"**Report Reference:** "
+                f"{report_data['report_reference']}"
+            )
+            st.write(
+                f"**Case:** {report_data['case_number']} — "
+                f"{report_data['case_title']}"
+            )
+            st.write(
+                f"**Evidence:** {report_data['evidence_number']}"
+            )
+            st.write(
+                f"**Examination:** "
+                f"{report_data['examination_title']}"
+            )
+            st.write(
+                f"**Current Version:** "
+                f"{report_data['current_version']}"
+            )
+
+            version = report_data["version"]
+
+            if version:
+                with st.expander("Preview report contents"):
+                    st.markdown("**Findings Summary**")
+                    st.write(version[1])
+
+                    st.markdown("**Limitations**")
+                    st.write(version[2])
+
+                    st.markdown("**Conclusion**")
+                    st.write(version[3])
+
+            st.warning(
+                "Once submitted, this report will be available "
+                "to the assigned prosecutor for review."
+            )
+
+            if st.button(
+                "Submit for Prosecutor Review",
+                type="primary",
+                key="submit_for_prosecutor_review"
+            ):
+                try:
+                    submit_forensic_report(report_id, user)
+                    st.success(
+                        "Forensic report successfully submitted "
+                        "for prosecutor review."
+                    )
+                    st.rerun()
+
+                except Exception as error:
+                    st.error(f"Submission failed: {error}")
+
+       else:
+         st.info("You have no draft forensic reports available for submission.")
+
+    except Exception as error:
+      st.error(f"Could not load draft reports: {error}")
+
+    
     st.subheader("View Forensic Reports")
 
     try:
@@ -2236,6 +2329,96 @@ def forensic_examination_page(user):
         st.error(f"Could not load forensic reports: {error}")
 
 
+
+def prosecutor_dashboard_page(user):
+    st.title("Forensic Report Review")
+    st.write(
+        "Review submitted forensic reports and make "
+        "documented review decisions."
+    )
+
+    st.divider()
+
+    try:
+        reports = get_submitted_reports(user)
+
+        if not reports:
+            st.info("There are no submitted reports awaiting review.")
+            return
+
+        st.subheader("Reports Awaiting Review")
+        st.metric("Pending Reports", len(reports))
+
+        report_options = {
+            f"{report[1]} — {report[2]} ({report[6]})": report[0]
+            for report in reports
+        }
+
+        selected_report = st.selectbox(
+            "Search and select a report",
+            options=list(report_options.keys()),
+            index=None,
+            placeholder="Search reports by reference or case...",
+            key="prosecutor_report_select"
+        )
+
+        if selected_report:
+            report_id = report_options[selected_report]
+            report_data = get_forensic_report(report_id, user)
+
+            st.divider()
+            st.subheader("Report Overview")
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+                st.write("**Report Reference**")
+                st.write(report_data["report_reference"])
+
+                st.write("**Case Number**")
+                st.write(report_data["case_number"])
+
+                st.write("**Evidence Number**")
+                st.write(report_data["evidence_number"])
+
+            with col2:
+                st.write("**Case Title**")
+                st.write(report_data["case_title"])
+
+                st.write("**Examiner**")
+                st.write(report_data.get("examiner", "Not available"))
+
+                st.write("**Report Version**")
+                st.write(report_data["current_version"])
+
+            version = report_data["version"]
+
+            if version:
+                st.divider()
+
+                st.subheader("Examination Report")
+
+                st.markdown("### Findings Summary")
+                st.write(version[1])
+
+                st.markdown("### Limitations")
+                st.write(version[2])
+
+                st.markdown("### Conclusion")
+                st.write(version[3])
+
+                st.caption(
+                    f"Version created: "
+                    f"{format_kenya_time(version[4])}"
+                )
+            else:
+                st.warning("No report version content was found.")
+
+    except Exception as error:
+        st.error(f"Could not load forensic report: {error}")
+
+
+
 def dashboard():
     apply_custom_styles()
     user = st.session_state.authenticated_user
@@ -2290,6 +2473,9 @@ def dashboard():
 
     if has_permission(user, "analyse_evidence"):
        pages.append(":material/biotech: Forensic Examination")
+
+    if has_permission(user, "review_forensic_reports"):
+       pages.append(":material/gavel: Report Review")
 
     if (
        has_permission(user, "manage_custody")
@@ -2400,6 +2586,10 @@ def dashboard():
          return
     elif selected_page == ":material/biotech: Forensic Examination":
          forensic_examination_page(user)
+         return
+
+    elif selected_page == ":material/gavel: Report Review":
+         prosecutor_dashboard_page(user)
          return
 
 

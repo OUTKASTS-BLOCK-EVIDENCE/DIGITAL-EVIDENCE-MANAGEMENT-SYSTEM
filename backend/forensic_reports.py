@@ -27,6 +27,7 @@ def get_assigned_examiner(connection, authenticated_user, case_id):
         raise PermissionError(
             "You do not have permission to analyse evidence."
         )
+    
 
     assignment = connection.execute("""
         SELECT id
@@ -620,7 +621,7 @@ def create_forensic_report(
 
         # Confirm the examination exists and belongs to this examiner.
         examination = connection.execute("""
-            SELECT examiner_id
+            SELECT examiner_id, status
             FROM examinations
             WHERE id = ?
         """, (examination_id,)).fetchone()
@@ -633,6 +634,25 @@ def create_forensic_report(
                 "You can only create reports for your own examinations."
             )
 
+        # Prevent duplicate reports for the same examination.
+        existing_report = connection.execute("""
+            SELECT id, report_reference, status
+            FROM forensic_reports
+            WHERE examination_id = ?
+        """, (examination_id,)).fetchone()
+
+        if existing_report:
+          raise ValueError(
+           f"This examination already has a forensic report: "
+           f"{existing_report[1]} (Status: {existing_report[2]}). "
+           "Use the report revision workflow if changes are required."
+
+          )
+        
+        if examination[1] != "COMPLETED":
+           raise ValueError(
+           "Only completed examinations can have forensic reports."
+         )
         # Ensure the examination has at least one recorded finding.
         finding_count = connection.execute("""
             SELECT COUNT(*)
@@ -875,6 +895,37 @@ def submit_forensic_report(report_id, authenticated_user):
             raise ValueError(
                 "The examination must be completed before submitting its report."
             )
+        # Verify that the case has an active assigned prosecutor.
+        prosecutor_assignment = connection.execute("""
+          SELECT 1
+          FROM forensic_reports fr
+
+          JOIN examinations e
+            ON fr.examination_id = e.id
+
+          JOIN evidence ev
+            ON e.evidence_id = ev.id
+
+          JOIN case_assignments ca
+            ON ev.case_id = ca.case_id
+
+          JOIN users assigned_prosecutor
+            ON ca.user_id = assigned_prosecutor.id
+
+          WHERE fr.id = ?
+            AND ca.assignment_role = 'PROSECUTOR'
+            AND ca.status = 'ACTIVE'
+            AND assigned_prosecutor.is_active = 1
+            AND assigned_prosecutor.role = 'PROSECUTOR'
+
+          LIMIT 1
+        """, (report_id,)).fetchone()
+
+        if prosecutor_assignment is None:
+           raise ValueError(
+             "Cannot submit this report. No active prosecutor "
+             "is assigned to the case."
+           )
 
         # Retrieve the current report version.
         version = connection.execute("""
@@ -1001,6 +1052,107 @@ def get_submitted_reports(authenticated_user):
     finally:
         connection.close()
 
+def get_forensic_report(report_id, authenticated_user):
+    """Retrieve a forensic report and its current version."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        report = connection.execute("""
+            SELECT
+                forensic_reports.id,
+                forensic_reports.report_reference,
+                forensic_reports.status,
+                forensic_reports.current_version,
+                forensic_reports.created_at,
+                forensic_reports.author_id,
+                users.username,
+                examinations.examination_title,
+                examinations.status,
+                evidence.evidence_number,
+                cases.case_number,
+                cases.title
+            FROM forensic_reports
+
+            JOIN examinations
+                ON forensic_reports.examination_id = examinations.id
+
+            JOIN evidence
+                ON examinations.evidence_id = evidence.id
+
+            JOIN cases
+                ON evidence.case_id = cases.id
+
+            WHERE forensic_reports.id = ?
+        """, (report_id,)).fetchone()
+
+        if report is None:
+            raise ValueError("Forensic report not found.")
+
+        # Allow the report author or an assigned prosecutor to view it.
+        if user["id"] != report[5]:
+
+            if user["role"] != "PROSECUTOR":
+                raise PermissionError(
+                    "You are not authorised to view this report."
+                )
+
+            assignment = connection.execute("""
+                SELECT id
+                FROM case_assignments
+                WHERE case_id = (
+                    SELECT evidence.case_id
+                    FROM examinations
+                    JOIN evidence
+                        ON examinations.evidence_id = evidence.id
+                    WHERE examinations.id = (
+                        SELECT examination_id
+                        FROM forensic_reports
+                        WHERE id = ?
+                    )
+                )
+                AND user_id = ?
+                AND assignment_role = 'PROSECUTOR'
+                AND status = 'ACTIVE'
+            """, (report_id, user["id"])).fetchone()
+
+            if assignment is None:
+                raise PermissionError(
+                    "You are not assigned to this case."
+                )
+
+        version = connection.execute("""
+            SELECT
+                version_number,
+                findings_summary,
+                limitations,
+                conclusion,
+                created_at
+            FROM forensic_report_versions
+            WHERE report_id = ?
+              AND version_number = ?
+        """, (report_id, report[3])).fetchone()
+
+        return {
+           "report_id": report[0],
+           "report_reference": report[1],
+           "status": report[2],
+           "current_version": report[3],
+           "created_at": report[4],
+           "examiner": report[6],
+           "examination_title": report[7],
+           "examination_status": report[8],
+           "evidence_number": report[9],
+           "case_number": report[10],
+           "case_title": report[11],
+           "version": version
+        }
+
+    finally:
+        connection.close()
+
 
 def review_forensic_report(
     report_id,
@@ -1036,6 +1188,9 @@ def review_forensic_report(
                 forensic_reports.current_version,
                 cases.id AS case_id
             FROM forensic_reports
+
+            JOIN users
+                ON forensic_reports.author_id = users.id
             JOIN examinations
                 ON forensic_reports.examination_id = examinations.id
             JOIN evidence
@@ -1248,3 +1403,88 @@ def revise_forensic_report(
 
     finally:
         connection.close()
+
+def get_report_for_examination(examination_id, authenticated_user):
+    """Retrieve a report belonging to an examiner's examination."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        report = connection.execute("""
+            SELECT
+                forensic_reports.id,
+                forensic_reports.report_reference,
+                forensic_reports.status,
+                forensic_reports.author_id
+            FROM forensic_reports
+            JOIN examinations
+                ON forensic_reports.examination_id = examinations.id
+            WHERE examinations.id = ?
+        """, (examination_id,)).fetchone()
+
+        if report is None:
+            return None
+
+        if user["id"] != report[3]:
+            raise PermissionError(
+                "You are not authorised to access this report."
+            )
+
+        return report
+
+    finally:
+        connection.close()
+
+
+def get_draft_forensic_reports(authenticated_user):
+    """Retrieve all DRAFT reports belonging to the active examiner."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        if user["role"] != "FORENSIC EXAMINER":
+            raise PermissionError(
+                "Only forensic examiners can submit forensic reports."
+            )
+
+        if not has_permission(user, "submit_forensic_reports"):
+            raise PermissionError(
+                "You do not have permission to submit forensic reports."
+            )
+
+        reports = connection.execute("""
+            SELECT
+                fr.id,
+                fr.report_reference,
+                fr.status,
+                fr.current_version,
+                e.examination_title,
+                ev.evidence_number,
+                c.case_number,
+                c.title
+            FROM forensic_reports fr
+
+            JOIN examinations e
+                ON fr.examination_id = e.id
+
+            JOIN evidence ev
+                ON e.evidence_id = ev.id
+
+            JOIN cases c
+                ON ev.case_id = c.id
+
+            WHERE fr.author_id = ?
+              AND fr.status = 'DRAFT'
+
+            ORDER BY fr.created_at DESC
+        """, (user["id"],)).fetchall()
+
+        return reports
+
+    finally:
+        connection.close()
+

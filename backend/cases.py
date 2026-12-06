@@ -336,49 +336,87 @@ def assign_user_to_case(
 
         now = datetime.now(timezone.utc).isoformat()
 
-        connection.execute("""
-            INSERT INTO case_assignments (
-                case_id,
-                user_id,
-                assigned_by,
-                assignment_role,
-                assigned_at,
-                status
-            )
-            VALUES (?, ?, ?, ?, ?, 'ACTIVE')
+        existing_assignment = connection.execute("""
+           SELECT id, status
+           FROM case_assignments
+           WHERE case_id = ?
+            AND user_id = ?
+            AND assignment_role = ?
         """, (
-            case[0],
-            assigned_user[0],
-            admin["id"],
-            assignment_role,
-            now
-        ))
+           case[0],
+           assigned_user[0],
+           assignment_role
+        )).fetchone()
 
-        assignment_id = connection.execute(
-            "SELECT last_insert_rowid()"
-        ).fetchone()[0]
+        if existing_assignment:
+           assignment_id = existing_assignment[0]
+
+           if existing_assignment[1] == "ACTIVE":
+             raise ValueError(
+               "This user is already actively assigned to this case "
+               "with this role."
+        )
+
+           connection.execute("""
+             UPDATE case_assignments
+             SET status = 'ACTIVE',
+               assigned_by = ?,
+               assigned_at = ?
+             WHERE id = ?
+          """, (
+             admin["id"],
+             now,
+             assignment_id
+          ))
+
+           audit_action = "USER_REASSIGNED_TO_CASE"
+
+        else:
+            connection.execute("""
+               INSERT INTO case_assignments (
+                  case_id,
+                  user_id,
+                  assigned_by,
+                  assignment_role,
+                  assigned_at,
+                  status
+               )
+                VALUES (?, ?, ?, ?, ?, 'ACTIVE')
+            """, (
+                case[0],
+                assigned_user[0],
+                admin["id"],
+                assignment_role,
+                now
+            ))
+ 
+            assignment_id = connection.execute(
+               "SELECT last_insert_rowid()"
+            ).fetchone()[0]
+
+            audit_action = "USER_ASSIGNED_TO_CASE"
 
         connection.execute("""
             INSERT INTO audit_logs (
-                user_id,
-                action,
-                resource_type,
-                reource_id,
-                details,
-                timestamp,
-                outcome
-            )
+               user_id,
+               action,
+               resource_type,
+               reource_id,
+               details,
+               timestamp,
+               outcome
+            )    
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             admin["id"],
-            "USER_ASSIGNED_TO_CASE",
+            audit_action,
             "CASE_ASSIGNMENT",
             assignment_id,
             f"Assigned {assigned_username} to {case_number} as {assignment_role}",
             now,
             "SUCCESS"
         ))
-
+        
         connection.commit()
 
         return assignment_id
