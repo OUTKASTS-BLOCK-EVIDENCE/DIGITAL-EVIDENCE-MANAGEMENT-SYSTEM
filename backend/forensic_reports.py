@@ -533,6 +533,71 @@ def add_examination_finding(
         connection.close()
 
 
+def get_court_examination_findings(examination_id, authenticated_user):
+    """Retrieve examination findings for authorized court preparation."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        if not has_permission(user, "prepare_court_documents"):
+            raise PermissionError(
+                "You do not have permission to prepare court documents."
+            )
+
+        examination = connection.execute("""
+            SELECT
+                examinations.id,
+                evidence.case_id
+            FROM examinations
+            JOIN evidence
+                ON examinations.evidence_id = evidence.id
+            WHERE examinations.id = ?
+        """, (examination_id,)).fetchone()
+
+        if examination is None:
+            raise ValueError("Examination not found.")
+
+        case_id = examination[1]
+
+        if user["role"] == "PROSECUTOR":
+            assignment = connection.execute("""
+                SELECT id
+                FROM case_assignments
+                WHERE case_id = ?
+                  AND user_id = ?
+                  AND assignment_role = 'PROSECUTOR'
+                  AND status = 'ACTIVE'
+            """, (case_id, user["id"])).fetchone()
+
+            if assignment is None:
+                raise PermissionError(
+                    "You are not actively assigned to this case."
+                )
+
+        elif user["role"] != "ADMIN":
+            raise PermissionError(
+                "Your role cannot access court examination findings."
+            )
+
+        findings = connection.execute("""
+            SELECT
+                id,
+                finding_title,
+                finding_details,
+                created_at
+            FROM examination_findings
+            WHERE examination_id = ?
+            ORDER BY id ASC
+        """, (examination_id,)).fetchall()
+
+        return findings
+
+    finally:
+        connection.close()
+
+
 def get_examination_findings(examination_id, authenticated_user):
     """Retrieve findings belonging to an examiner's own examination."""
 
@@ -1052,6 +1117,140 @@ def get_submitted_reports(authenticated_user):
     finally:
         connection.close()
 
+
+def get_reviewed_reports(authenticated_user):
+    """Retrieve reviewed forensic reports assigned to the prosecutor."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        if user["role"] != "PROSECUTOR":
+            raise PermissionError(
+                "Only prosecutors can access reviewed forensic reports."
+            )
+
+        if not has_permission(user, "review_forensic_reports"):
+            raise PermissionError(
+                "You do not have permission to view reviewed reports."
+            )
+
+        reports = connection.execute("""
+            SELECT
+                forensic_reports.id,
+                forensic_reports.report_reference,
+                cases.case_number,
+                cases.title,
+                evidence.evidence_number,
+                users.username,
+                forensic_reports.status,
+                forensic_reports.current_version,
+                forensic_reports.submitted_at
+            FROM forensic_reports
+
+            JOIN examinations
+                ON forensic_reports.examination_id = examinations.id
+
+            JOIN evidence
+                ON examinations.evidence_id = evidence.id
+
+            JOIN cases
+                ON evidence.case_id = cases.id
+
+            JOIN users
+                ON forensic_reports.author_id = users.id
+
+            JOIN case_assignments
+                ON case_assignments.case_id = cases.id
+
+            WHERE case_assignments.user_id = ?
+              AND case_assignments.assignment_role = 'PROSECUTOR'
+              AND case_assignments.status = 'ACTIVE'
+              AND forensic_reports.status IN (
+                  'APPROVED',
+                  'REVISION_REQUESTED'
+              )
+
+            ORDER BY forensic_reports.id DESC
+        """, (user["id"],)).fetchall()
+
+        return reports
+
+    finally:
+        connection.close()
+
+def get_report_review_history(report_id, authenticated_user):
+    """Retrieve the review history of a report for its assigned prosecutor."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        if user["role"] != "PROSECUTOR":
+            raise PermissionError(
+                "Only prosecutors can access report review history."
+            )
+
+        if not has_permission(user, "review_forensic_reports"):
+            raise PermissionError(
+                "You do not have permission to access review history."
+            )
+
+        report = connection.execute("""
+            SELECT
+                forensic_reports.id,
+                evidence.case_id
+            FROM forensic_reports
+            JOIN examinations
+                ON forensic_reports.examination_id = examinations.id
+            JOIN evidence
+                ON examinations.evidence_id = evidence.id
+            WHERE forensic_reports.id = ?
+        """, (report_id,)).fetchone()
+
+        if report is None:
+            raise ValueError("Forensic report not found.")
+
+        assignment = connection.execute("""
+            SELECT id
+            FROM case_assignments
+            WHERE case_id = ?
+              AND user_id = ?
+              AND assignment_role = 'PROSECUTOR'
+              AND status = 'ACTIVE'
+        """, (report["case_id"], user["id"])).fetchone()
+
+        if assignment is None:
+            raise PermissionError(
+                "You are not assigned to this case."
+            )
+
+        reviews = connection.execute("""
+            SELECT
+                forensic_report_versions.version_number,
+                users.username AS prosecutor,
+                report_reviews.decision,
+                report_reviews.comments,
+                report_reviews.reviewed_at
+            FROM report_reviews
+            JOIN forensic_report_versions
+                ON report_reviews.report_version_id =
+                   forensic_report_versions.id
+            JOIN users
+                ON report_reviews.prosecutor_id = users.id
+            WHERE forensic_report_versions.report_id = ?
+            ORDER BY report_reviews.reviewed_at DESC
+        """, (report_id,)).fetchall()
+
+        return [dict(review) for review in reviews]
+
+    finally:
+        connection.close()
+
+
 def get_forensic_report(report_id, authenticated_user):
     """Retrieve a forensic report and its current version."""
 
@@ -1078,6 +1277,9 @@ def get_forensic_report(report_id, authenticated_user):
 
             JOIN examinations
                 ON forensic_reports.examination_id = examinations.id
+
+            JOIN users
+                ON forensic_reports.author_id = users.id
 
             JOIN evidence
                 ON examinations.evidence_id = evidence.id
@@ -1403,6 +1605,56 @@ def revise_forensic_report(
 
     finally:
         connection.close()
+
+
+def get_report_review_comments(report_id, authenticated_user):
+    """Retrieve review comments for a report owned by the examiner."""
+
+    connection = sqlite3.connect(DATABASE_PATH)
+    connection.row_factory = sqlite3.Row
+
+    try:
+        user = get_active_user(connection, authenticated_user)
+
+        if user["role"] != "FORENSIC EXAMINER":
+            raise PermissionError(
+                "Only forensic examiners can view these review comments."
+            )
+
+        report = connection.execute("""
+            SELECT id
+            FROM forensic_reports
+            WHERE id = ?
+              AND author_id = ?
+        """, (report_id, user["id"])).fetchone()
+
+        if report is None:
+            raise PermissionError(
+                "You are not authorised to access this report."
+            )
+
+        reviews = connection.execute("""
+            SELECT
+                forensic_report_versions.version_number,
+                users.username,
+                report_reviews.decision,
+                report_reviews.comments,
+                report_reviews.reviewed_at
+            FROM report_reviews
+            JOIN forensic_report_versions
+                ON report_reviews.report_version_id =
+                   forensic_report_versions.id
+            JOIN users
+                ON report_reviews.prosecutor_id = users.id
+            WHERE forensic_report_versions.report_id = ?
+            ORDER BY report_reviews.reviewed_at DESC
+        """, (report_id,)).fetchall()
+
+        return [dict(review) for review in reviews]
+
+    finally:
+        connection.close()
+
 
 def get_report_for_examination(examination_id, authenticated_user):
     """Retrieve a report belonging to an examiner's examination."""

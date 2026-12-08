@@ -21,6 +21,16 @@ from backend.integrity import verify_evidence
 from backend.custody import record_custody_event, show_custody_history
 from backend.time_utils import format_kenya_time
 from backend.dashboard import get_recent_activity
+from backend.reports import (
+    generate_report_data,
+    get_case_integrity_records,
+    get_authorized_cases,
+    get_case_information,
+    get_case_evidence,
+    create_court_report_pdf,
+    DATABASE_PATH
+)
+
 from backend.forensic_reports import (
     create_examination,
     add_examination_finding,
@@ -37,7 +47,11 @@ from backend.forensic_reports import (
     get_evidence_for_case,
     get_forensic_report,
     get_report_for_examination,
-    get_draft_forensic_reports
+    get_draft_forensic_reports,
+    get_report_review_comments,
+    get_reviewed_reports,
+    get_report_review_history,
+    get_court_examination_findings
     
 )
 
@@ -2169,10 +2183,107 @@ def forensic_examination_page(user):
 
     
     st.divider()
-    st.subheader("Submit Forensic Report")
-    st.write(
-      "Submit completed forensic reports to the assigned prosecutor for review."
-    )
+    st.divider()
+    
+    st.subheader("Revise Returned Forensic Reports")
+
+    try:
+        examinations = get_examinations(user)
+        revision_options = {}
+
+        for exam in examinations:
+            report = get_report_for_examination(exam[0], user)
+
+            if report and report[2] == "REVISION_REQUESTED":
+                label = f"{report[1]} — {exam[3]}"
+                revision_options[label] = report[0]
+
+        if revision_options:
+            selected_revision = st.selectbox(
+                "Search and select a report requiring revision",
+                options=list(revision_options.keys()),
+                index=None,
+                placeholder="Search returned reports...",
+                key="revision_report_select"
+            )
+
+            if selected_revision:
+                report_id = revision_options[selected_revision]
+                report_data = get_forensic_report(report_id, user)
+                report_version = report_data["version"]
+
+                st.markdown("### Prosecutor Feedback")
+
+                reviews = get_report_review_comments(report_id, user)
+
+                if reviews:
+                    for review in reviews:
+                        with st.expander(
+                            f"Version {review['version_number']} — "
+                            f"{review['decision']} — {review['username']}"
+                        ):
+                            st.write(review["comments"])
+                            st.caption(
+                                f"Reviewed: {format_kenya_time(review['reviewed_at'])}"
+                            )
+                else:
+                    st.info("No review comments were found.")
+
+                if report_version:
+                    st.markdown("### Revise Report")
+
+                    with st.form(f"revise_report_form_{report_id}"):
+                        revised_findings = st.text_area(
+                            "Findings Summary",
+                            value=report_version[1],
+                            key=f"revise_findings_{report_id}"
+                        )
+
+                        revised_limitations = st.text_area(
+                            "Limitations",
+                            value=report_version[2],
+                            key=f"revise_limitations_{report_id}"
+                        )
+
+                        revised_conclusion = st.text_area(
+                            "Conclusion",
+                            value=report_version[3],
+                            key=f"revise_conclusion_{report_id}"
+                        )
+
+                        revision_submitted = st.form_submit_button(
+                            "Save Revised Report",
+                            type="primary",
+                            use_container_width=True
+                        )
+
+                    if revision_submitted:
+                        try:
+                            revised_report = revise_forensic_report(
+                                report_id,
+                                revised_findings,
+                                revised_limitations,
+                                revised_conclusion,
+                                user
+                            )
+
+                            st.success(
+                                f"Report revised successfully. "
+                                f"New version: {revised_report['version']}"
+                            )
+                            st.rerun()
+
+                        except Exception as error:
+                            st.error(f"Could not revise report: {error}")
+                else:
+                    st.warning("The current report version could not be found.")
+
+        else:
+            st.info("There are no reports currently awaiting revision.")
+
+    except Exception as error:
+        st.error(f"Could not load returned reports: {error}")
+
     
     selected_draft = None
     try:
@@ -2329,94 +2440,337 @@ def forensic_examination_page(user):
         st.error(f"Could not load forensic reports: {error}")
 
 
+def court_documentation_page(user):
+    st.title("Court Documentation")
+    st.write(
+        "Prepare case evidence documentation for court proceedings."
+    )
+
+    try:
+        cases = get_authorized_cases(user)
+
+        if not cases:
+            st.info("No cases are currently available for court documentation.")
+            return
+
+        case_options = {
+            f"{case[1]} — {case[2]} ({case[3]})": case[1]
+            for case in cases
+        }
+
+        selected_case = st.selectbox(
+            "Search and select a case",
+            options=list(case_options.keys()),
+            index=None,
+            placeholder="Search cases...",
+            key="court_documentation_case"
+        )
+
+        if selected_case:
+            case_number = case_options[selected_case]
+
+            st.success(f"Selected case: {case_number}")
+
+            try:
+                connection = sqlite3.connect(DATABASE_PATH)
+
+                try:
+                    case = get_case_information(connection, case_number)
+
+                    if case:
+                        case_id = case[0]
+                        evidence = get_case_evidence(connection, case_id)
+
+                        st.subheader("Registered Evidence")
+
+                        if evidence:
+                            st.write(f"Total evidence items: {len(evidence)}")
+
+                            for item in evidence:
+                                st.write(f"**{item[1]}** — {item[2]}")
+                        else:
+                            st.info("No evidence has been registered for this case.")
+
+                finally:
+                    connection.close()
+
+            except Exception as error:
+                st.error(str(error))
+
+            st.divider()
+            st.subheader("Generate Case Evidence Report")
+
+            if st.button("Generate PDF Report", key="generate_court_report"):
+                try:
+                    report_data = generate_report_data(case_number, user)
+
+                    with tempfile.TemporaryDirectory() as temp_dir:
+                        output_path = Path(temp_dir) / f"{case_number}_evidence_report.pdf"
+
+                        create_court_report_pdf(
+                            report_data,
+                            output_path,
+                            user
+                        )
+
+                        with open(output_path, "rb") as pdf_file:
+                            pdf_bytes = pdf_file.read()
+
+                    st.session_state["court_report_pdf"] = pdf_bytes
+                    st.session_state["court_report_case"] = case_number
+
+                    st.success("PDF report generated successfully.")
+
+                except Exception as error:
+                    st.error(str(error))
+
+            if (
+                st.session_state.get("court_report_pdf")
+                and st.session_state.get("court_report_case") == case_number
+            ):
+                st.download_button(
+                    "Download Case Evidence Report",
+                    data=st.session_state["court_report_pdf"],
+                    file_name=f"{case_number}_evidence_report.pdf",
+                    mime="application/pdf",
+                    key="download_court_report"
+                )
+    except Exception as error:
+        st.error(str(error))
+
+
+
 
 def prosecutor_dashboard_page(user):
     st.title("Forensic Report Review")
     st.write(
-        "Review submitted forensic reports and make "
-        "documented review decisions."
+        "Review submitted forensic reports and access "
+        "previously reviewed reports."
     )
 
     st.divider()
 
+    # ==========================================
+    # PENDING REPORTS
+    # ==========================================
+
+    st.subheader("Reports Awaiting Review")
+
     try:
         reports = get_submitted_reports(user)
 
-        if not reports:
-            st.info("There are no submitted reports awaiting review.")
-            return
-
-        st.subheader("Reports Awaiting Review")
         st.metric("Pending Reports", len(reports))
 
-        report_options = {
-            f"{report[1]} — {report[2]} ({report[6]})": report[0]
-            for report in reports
-        }
+        if reports:
+            report_options = {
+                f"{report[1]} — {report[2]} ({report[6]})": report[0]
+                for report in reports
+            }
 
-        selected_report = st.selectbox(
-            "Search and select a report",
-            options=list(report_options.keys()),
-            index=None,
-            placeholder="Search reports by reference or case...",
-            key="prosecutor_report_select"
-        )
+            selected_report = st.selectbox(
+                "Search and select a report",
+                options=list(report_options.keys()),
+                index=None,
+                placeholder="Search reports by reference or case...",
+                key="prosecutor_report_select"
+            )
 
-        if selected_report:
-            report_id = report_options[selected_report]
-            report_data = get_forensic_report(report_id, user)
+            if selected_report:
+                report_id = report_options[selected_report]
+                report_data = get_forensic_report(report_id, user)
 
-            st.divider()
-            st.subheader("Report Overview")
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-                st.write("**Report Reference**")
-                st.write(report_data["report_reference"])
-
-                st.write("**Case Number**")
-                st.write(report_data["case_number"])
-
-                st.write("**Evidence Number**")
-                st.write(report_data["evidence_number"])
-
-            with col2:
-                st.write("**Case Title**")
-                st.write(report_data["case_title"])
-
-                st.write("**Examiner**")
-                st.write(report_data.get("examiner", "Not available"))
-
-                st.write("**Report Version**")
-                st.write(report_data["current_version"])
-
-            version = report_data["version"]
-
-            if version:
                 st.divider()
+                st.subheader("Report Overview")
 
-                st.subheader("Examination Report")
+                col1, col2 = st.columns(2)
 
-                st.markdown("### Findings Summary")
-                st.write(version[1])
+                with col1:
+                    st.write("**Report Reference**")
+                    st.write(report_data["report_reference"])
 
-                st.markdown("### Limitations")
-                st.write(version[2])
+                    st.write("**Case Number**")
+                    st.write(report_data["case_number"])
 
-                st.markdown("### Conclusion")
-                st.write(version[3])
+                    st.write("**Evidence Number**")
+                    st.write(report_data["evidence_number"])
 
-                st.caption(
-                    f"Version created: "
-                    f"{format_kenya_time(version[4])}"
-                )
-            else:
-                st.warning("No report version content was found.")
+                with col2:
+                    st.write("**Case Title**")
+                    st.write(report_data["case_title"])
+
+                    st.write("**Examiner**")
+                    st.write(report_data.get("examiner", "Not available"))
+
+                    st.write("**Report Version**")
+                    st.write(report_data["current_version"])
+
+                version = report_data["version"]
+
+                if version:
+                    st.subheader("Examination Report")
+
+                    st.markdown("### Findings Summary")
+                    st.write(version[1])
+
+                    st.markdown("### Limitations")
+                    st.write(version[2])
+
+                    st.markdown("### Conclusion")
+                    st.write(version[3])
+
+                    st.caption(
+                        f"Version created: "
+                        f"{format_kenya_time(version[4])}"
+                    )
+
+                st.divider()
+                st.subheader("Prosecutor Review Decision")
+
+                with st.form("prosecutor_review_form"):
+                    decision = st.radio(
+                        "Select your review decision",
+                        options=["APPROVED", "REVISION_REQUESTED"],
+                        format_func=lambda value: (
+                            "Approve Report"
+                            if value == "APPROVED"
+                            else "Request Revisions"
+                        ),
+                        key="prosecutor_review_decision"
+                    )
+
+                    comments = st.text_area(
+                        "Review Comments",
+                        placeholder="Explain your decision and provide feedback...",
+                        height=150,
+                        key="prosecutor_review_comments"
+                    )
+
+                    review_submitted = st.form_submit_button(
+                        "Submit Review Decision",
+                        type="primary",
+                        use_container_width=True
+                    )
+
+                if review_submitted:
+                    if not comments.strip():
+                        st.error("Review comments are required.")
+                    else:
+                        try:
+                            review_forensic_report(
+                                report_id,
+                                decision,
+                                comments,
+                                user
+                            )
+
+                            st.success("Review decision submitted successfully.")
+                            st.rerun()
+
+                        except Exception as error:
+                            st.error(f"Could not submit review: {error}")
+
+        else:
+            st.info("There are no submitted reports awaiting review.")
 
     except Exception as error:
-        st.error(f"Could not load forensic report: {error}")
+        st.error(f"Could not load pending reports: {error}")
 
+    # ==========================================
+    # REVIEWED REPORTS
+    # ==========================================
+
+    st.divider()
+    st.subheader("Reviewed Reports")
+
+    try:
+        reviewed_reports = get_reviewed_reports(user)
+
+        st.metric("Previously Reviewed Reports", len(reviewed_reports))
+
+        if reviewed_reports:
+            reviewed_options = {
+                f"{report[1]} — {report[2]} ({report[6]})": report[0]
+                for report in reviewed_reports
+            }
+
+            selected_reviewed = st.selectbox(
+                "Search and select a reviewed report",
+                options=list(reviewed_options.keys()),
+                index=None,
+                placeholder="Search reviewed reports...",
+                key="prosecutor_reviewed_report_select"
+            )
+
+            if selected_reviewed:
+                reviewed_id = reviewed_options[selected_reviewed]
+                reviewed_data = get_forensic_report(reviewed_id, user)
+
+                st.markdown("### Report Overview")
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.write("**Report Reference**")
+                    st.write(reviewed_data["report_reference"])
+
+                    st.write("**Case Number**")
+                    st.write(reviewed_data["case_number"])
+
+                    st.write("**Evidence Number**")
+                    st.write(reviewed_data["evidence_number"])
+
+                with col2:
+                    st.write("**Case Title**")
+                    st.write(reviewed_data["case_title"])
+
+                    st.write("**Examiner**")
+                    st.write(reviewed_data.get("examiner", "Not available"))
+
+                    st.write("**Current Version**")
+                    st.write(reviewed_data["current_version"])
+
+                st.write("**Status**")
+                st.write(reviewed_data["status"])
+
+                reviewed_version = reviewed_data["version"]
+
+                if reviewed_version:
+                    st.markdown("### Report Contents")
+
+                    st.markdown("**Findings Summary**")
+                    st.write(reviewed_version[1])
+
+                    st.markdown("**Limitations**")
+                    st.write(reviewed_version[2])
+
+                    st.markdown("**Conclusion**")
+                    st.write(reviewed_version[3])
+
+                    st.divider()
+                    st.markdown("### Prosecutor Review History")
+
+                    review_history = get_report_review_history(reviewed_id, user)
+
+                    if review_history:
+                       for review in review_history:
+                            with st.expander(
+                                 f"Version {review['version_number']} — "
+                                 f"{review['decision']} — {review['prosecutor']}"
+                       ):
+                                 st.markdown("**Review Comments**")
+                                 st.write(review["comments"])
+
+                                 st.caption(
+                                   f"Reviewed: {format_kenya_time(review['reviewed_at'])}"
+                                 )
+                    else:
+                        st.info("No review history is available for this report.")
+
+        else:
+            st.info("No previously reviewed reports are available.")
+
+    except Exception as error:
+        st.error(f"Could not load reviewed reports: {error}")
 
 
 def dashboard():
@@ -2476,6 +2830,9 @@ def dashboard():
 
     if has_permission(user, "review_forensic_reports"):
        pages.append(":material/gavel: Report Review")
+
+    if has_permission(user, "prepare_court_documents"):
+       pages.append(":material/description: Court Documentation")
 
     if (
        has_permission(user, "manage_custody")
@@ -2590,6 +2947,9 @@ def dashboard():
 
     elif selected_page == ":material/gavel: Report Review":
          prosecutor_dashboard_page(user)
+         return
+    elif selected_page == ":material/description: Court Documentation":
+         court_documentation_page(user)
          return
 
 
