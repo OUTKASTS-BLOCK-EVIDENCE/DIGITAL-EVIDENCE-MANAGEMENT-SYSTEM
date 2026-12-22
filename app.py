@@ -144,7 +144,10 @@ def login():
             "New accounts require administrator approval " "before you can sign in."
         )
 
-        with st.form("signup_form"):
+        left, center, right = st.columns([1, 1.5, 1])
+
+        with center:
+           with st.form("signup_form"):
 
             full_name = st.text_input("Full Name")
 

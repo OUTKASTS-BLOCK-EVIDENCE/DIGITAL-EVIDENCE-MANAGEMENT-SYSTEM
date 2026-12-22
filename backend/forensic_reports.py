@@ -1,4 +1,3 @@
-
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
@@ -18,9 +17,9 @@ def get_assigned_examiner(connection, authenticated_user, case_id):
 
     user = get_active_user(connection, authenticated_user)
 
-    if user["role"] != "FORENSIC EXAMINER":
+    if user["role"] not in ("ADMOIN", "FORENSIC EXAMINER"):
         raise PermissionError(
-            "Only forensic examiners can conduct examinations."
+            "Only administrators and forensic examiners can conduct examinations."
         )
 
     if not has_permission(user, "analyse_evidence"):
@@ -55,9 +54,9 @@ def get_assigned_forensic_cases(authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can view assigned cases."
+                "Only administrators and forensic examiners can view assigned cases."
             )
 
         if not has_permission(user, "analyse_evidence"):
@@ -376,7 +375,7 @@ def get_reportable_examinations(authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
                 "Only forensic examiners can generate forensic reports."
             )
@@ -427,7 +426,7 @@ def get_reportable_examinations(authenticated_user):
     finally:
         connection.close()
 
-        
+
 def add_examination_finding(
     examination_id,
     finding_title,
@@ -450,9 +449,9 @@ def add_examination_finding(
 
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can record findings."
+                "Only administrators and forensic examiners can record findings."
             )
 
         if not has_permission(user, "analyse_evidence"):
@@ -606,9 +605,9 @@ def get_examination_findings(examination_id, authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can retrieve these findings."
+                "Only administrators and forensic examiners can retrieve these findings."
             )
 
         if not has_permission(user, "analyse_evidence"):
@@ -674,9 +673,9 @@ def create_forensic_report(
 
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can create forensic reports."
+                "Only administrators and forensic examiners can create forensic reports."
             )
 
         if not has_permission(user, "submit_forensic_reports"):
@@ -826,9 +825,9 @@ def complete_examination(examination_id, authenticated_user):
 
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can complete examinations."
+                "Only administrators and forensic examiners can complete examinations."
             )
 
         if not has_permission(user, "analyse_evidence"):
@@ -919,9 +918,9 @@ def submit_forensic_report(report_id, authenticated_user):
 
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
-                "Only forensic examiners can submit forensic reports."
+                "Only administrators and forensic examiners can submit forensic reports."
             )
 
         if not has_permission(user, "submit_forensic_reports"):
@@ -1062,10 +1061,11 @@ def get_submitted_reports(authenticated_user):
 
     try:
         user = get_active_user(connection, authenticated_user)
+        print("DEBUG USER ROLE:", repr(user["role"]))
 
-        if user["role"] != "PROSECUTOR":
+        if user["role"] not in ("ADMIN", "PROSECUTOR"):
             raise PermissionError(
-                "Only prosecutors can access submitted forensic reports."
+                "Only administrators and prosecutors can access submitted forensic reports."
             )
 
         if not has_permission(user, "review_forensic_reports"):
@@ -1073,7 +1073,8 @@ def get_submitted_reports(authenticated_user):
                 "You do not have permission to review forensic reports."
             )
 
-        reports = connection.execute("""
+        reports = connection.execute(
+            """
             SELECT
                 forensic_reports.id,
                 forensic_reports.report_reference,
@@ -1098,19 +1099,26 @@ def get_submitted_reports(authenticated_user):
             JOIN users
                 ON forensic_reports.author_id = users.id
 
-            JOIN case_assignments
+            LEFT JOIN case_assignments
                 ON case_assignments.case_id = cases.id
+                AND case_assignments.user_id = ?
+                AND case_assignments.assignment_role = 'PROSECUTOR'
+                AND case_assignments.status = 'ACTIVE'
 
-            WHERE case_assignments.user_id = ?
-              AND case_assignments.assignment_role = 'PROSECUTOR'
-              AND case_assignments.status = 'ACTIVE'
-              AND forensic_reports.status IN (
-                  'SUBMITTED',
-                  'UNDER_REVIEW'
+            WHERE (
+                ? = 'ADMIN'
+                OR case_assignments.user_id IS NOT NULL
+             )
+            AND forensic_reports.status IN (
+                'SUBMITTED',
+                'UNDER_REVIEW'
+             
               )
 
             ORDER BY forensic_reports.submitted_at ASC
-        """, (user["id"],)).fetchall()
+        """,
+            (user["id"], user["role"]),
+        ).fetchall()
 
         return reports
 
@@ -1126,9 +1134,9 @@ def get_reviewed_reports(authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "PROSECUTOR":
+        if user["role"] not in ("ADMIN", "PROSECUTOR"):
             raise PermissionError(
-                "Only prosecutors can access reviewed forensic reports."
+                "Only administrators and prosecutors can access reviewed forensic reports."
             )
 
         if not has_permission(user, "review_forensic_reports"):
@@ -1189,9 +1197,9 @@ def get_report_review_history(report_id, authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "PROSECUTOR":
+        if user["role"] not in ("ADMIN", "PROSECUTOR"):
             raise PermissionError(
-                "Only prosecutors can access report review history."
+                "Only administrators and prosecutors can access report review history."
             )
 
         if not has_permission(user, "review_forensic_reports"):
@@ -1698,7 +1706,7 @@ def get_draft_forensic_reports(authenticated_user):
     try:
         user = get_active_user(connection, authenticated_user)
 
-        if user["role"] != "FORENSIC EXAMINER":
+        if user["role"] not in ("ADMIN", "FORENSIC EXAMINER"):
             raise PermissionError(
                 "Only forensic examiners can submit forensic reports."
             )
@@ -1739,4 +1747,3 @@ def get_draft_forensic_reports(authenticated_user):
 
     finally:
         connection.close()
-
