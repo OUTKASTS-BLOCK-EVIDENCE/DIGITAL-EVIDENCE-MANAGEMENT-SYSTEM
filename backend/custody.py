@@ -1,5 +1,3 @@
-
-
 import sqlite3
 import hashlib
 import json
@@ -7,7 +5,10 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 from backend.auth import has_permission
-
+from backend.blockchain_service import (
+    record_access_on_blockchain,
+    record_analysis_on_blockchain,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATABASE_PATH = PROJECT_ROOT / "database" / "evidence.db"
@@ -138,7 +139,8 @@ def record_custody_event(
 
         event_hash = calculate_event_hash(event_data)
 
-        connection.execute("""
+        cursor = connection.execute(
+            """
             INSERT INTO custody_events (
                 evidence_id,
                 user_id,
@@ -150,16 +152,19 @@ def record_custody_event(
                 event_hash
             )
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            evidence_id,
-            user_id,
-            action,
-            now,
-            description,
-            evidence_hash,
-            previous_hash,
-            event_hash
-        ))
+        """,
+            (
+                evidence_id,
+                user_id,
+                action,
+                now,
+                description,
+                evidence_hash,
+                previous_hash,
+                event_hash,
+            ),
+        )
+        custody_event_id = cursor.lastrowid
 
         # Record the corresponding audit event.
         connection.execute("""
@@ -191,6 +196,60 @@ def record_custody_event(
         print("Evidence hash:", evidence_hash)
         print("Previous hash:", previous_hash)
         print("Event hash:", event_hash)
+
+        # Submit supported custody actions to the blockchain.
+        if action in ("ACCESSED", "ANALYSED"):
+            try:
+                blockchain_details = (
+                    f"User: {current_user['username']}; "
+                    f"Action: {action}; "
+                    f"Description: {description}; "
+                    f"Event hash: {event_hash}"
+                )
+
+                if action == "ACCESSED":
+                    blockchain_result = record_access_on_blockchain(
+                        evidence_number,
+                        blockchain_details
+                    )
+                else:
+                    blockchain_result = record_analysis_on_blockchain(
+                        evidence_number,
+                        blockchain_details
+                    )
+
+                blockchain_status = "CONFIRMED"
+
+            except Exception as error:
+                print("Blockchain submission failed:", error)
+                blockchain_result = None
+                blockchain_status = "FAILED"
+
+            # Update the blockchain tracking information in SQLite.
+            update_connection = sqlite3.connect(DATABASE_PATH)
+
+            try:
+                update_connection.execute("""
+                    UPDATE custody_events
+                    SET blockchain_status = ?,
+                        blockchain_tx_hash = ?,
+                        blockchain_block_number = ?
+                    WHERE id = ?
+                """, (
+                    blockchain_status,
+                    blockchain_result["transaction_hash"]
+                    if blockchain_result else None,
+                    blockchain_result["block_number"]
+                    if blockchain_result else None,
+                    custody_event_id
+                ))
+
+                update_connection.commit()
+
+            finally:
+                update_connection.close()
+
+            print("Blockchain status:", blockchain_status)
 
         return event_hash
 

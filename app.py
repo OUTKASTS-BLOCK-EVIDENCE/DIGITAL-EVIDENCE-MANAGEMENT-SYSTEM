@@ -1,5 +1,7 @@
 import sqlite3
 import tempfile
+import shutil
+import filecmp
 from pathlib import Path
 
 import streamlit as st
@@ -68,6 +70,8 @@ from backend.section_106b import (
     create_section_106b_certificate_pdf,
     verify_section_106b_certificate,
 )
+from backend.audit import record_audit_event
+
 
 # Page configuration
 st.set_page_config(
@@ -861,24 +865,177 @@ def integrity_verification(user):
             try:
                 result = verify_evidence(evidence_number.strip(), user)
 
-                if result:
-                    st.success(
-                        "INTEGRITY VERIFIED: "
-                        "The file matches its registered SHA-256 hash."
-                    )
+                st.subheader("Verification Report")
+
+                if result["status"] == "VERIFIED":
+                    st.success("INTEGRITY VERIFIED")
+
+                elif result["status"] == "COMPROMISED":
+                    st.error("INTEGRITY COMPROMISED")
 
                 else:
-                    st.error(
-                        "INTEGRITY FAILURE: "
-                        "The file is missing, the record was not found, "
-                        "or its hash does not match."
-                    )
+                    st.warning(f"VERIFICATION {result['status']}")
+
+                st.write(f"**Evidence Number:** {result['evidence_number']}")
+                st.write(f"**Examiner:** {result['examiner']}")
+                st.write(f"**Result:** {result['message']}")
+
+                st.divider()
+
+                st.write("**Local File Verification**")
+                st.write(f"Status: {result['local_status']}")
+
+                st.write("**Blockchain Verification**")
+                st.write(f"Status: {result['blockchain_status']}")
+
+                if result["original_hash"]:
+                    st.write("**Registered SHA-256:**")
+                    st.code(result["original_hash"])
+
+                if result["current_hash"]:
+                    st.write("**Calculated SHA-256:**")
+                    st.code(result["current_hash"])
 
             except PermissionError as error:
                 st.error(str(error))
 
             except Exception as error:
                 st.error(f"Integrity verification failed: {error}")
+
+
+def demo_testing_tools_page(user):
+    st.title(":material/science: Demo / Testing Tools")
+
+    if user.get("role") != "ADMIN":
+        st.error("Access denied. Administrator privileges required.")
+        return
+
+    st.warning(
+        "Demonstration environment only. " "These tools modify test evidence files."
+    )
+
+    project_root = Path(__file__).resolve().parent
+    backup_directory = project_root / "storage" / ".demo_backups"
+
+    connection = sqlite3.connect(DATABASE_PATH)
+
+    try:
+        records = connection.execute("""
+            SELECT id, evidence_number, filepath
+            FROM evidence
+            WHERE evidence_number LIKE 'EVD-BC-TEST-%'
+            ORDER BY evidence_number
+        """).fetchall()
+    finally:
+        connection.close()
+
+    if not records:
+        st.info("No designated demo evidence records were found.")
+        return
+
+    evidence_options = {
+       number: {"id": evidence_id, "filepath": filepath}
+       for evidence_id, number, filepath in records
+     }
+
+    selected_evidence = st.selectbox(
+      "Select test evidence", options=list(evidence_options.keys())
+     )
+
+    selected_record = evidence_options[selected_evidence]
+    evidence_id = selected_record["id"]
+    stored_path = selected_record["filepath"]
+    evidence_path = (project_root / stored_path).resolve()
+    backup_path = backup_directory / f"{selected_evidence}.backup"
+
+    if not evidence_path.is_relative_to(project_root):
+        st.error("Invalid evidence file path.")
+        return
+
+    if not evidence_path.is_file():
+        st.error("The selected evidence file does not exist.")
+        return
+
+    st.write(f"**Selected evidence:** {selected_evidence}")
+    st.write(f"**File:** {evidence_path.name}")
+
+    if not backup_path.is_file():
+        st.info("Integrity status: NOT BACKED UP")
+
+    elif filecmp.cmp(evidence_path, backup_path, shallow=False):
+        st.success("Integrity status: ORIGINAL — File matches its backup.")
+
+    else:
+        st.error("Integrity status: MODIFIED — File differs from its backup.")
+
+    st.divider()
+
+    st.subheader("Simulate Evidence Tampering")
+
+    st.write(
+        "This appends a harmless test marker to the selected file. "
+        "The original file is backed up first."
+    )
+
+    if st.button("Simulate Tampering", type="primary", use_container_width=True):
+        try:
+            backup_directory.mkdir(parents=True, exist_ok=True)
+
+            if not backup_path.exists():
+                shutil.copy2(evidence_path, backup_path)
+
+            if not filecmp.cmp(evidence_path, backup_path, shallow=False):
+                st.warning(
+                    "This evidence is already modified. "
+                    "Restore the original before simulating tampering again."
+                )
+            else:
+                with evidence_path.open("ab") as file:
+                    file.write(b"\nDEMS DEMONSTRATION: FILE MODIFIED\n")
+
+                record_audit_event(
+                    username=user["username"],
+                    action="DEMO_TAMPERING_SIMULATED",
+                    resource_type="EVIDENCE",
+                    resource_id=evidence_id,
+                    details=f"Tampering simulation performed on {selected_evidence}.",
+                    outcome="SUCCESS",
+                )
+
+                st.success("Test modification applied successfully.")
+
+        except Exception as error:
+            st.error(f"Could not simulate tampering: {error}")
+
+    st.divider()
+
+    st.subheader("Restore Original Evidence")
+
+    if backup_path.is_file():
+        st.success("Original backup is available.")
+
+        if st.button("Restore Original", use_container_width=True):
+            try:
+                shutil.copy2(backup_path, evidence_path)
+
+                record_audit_event(
+                    username=user["username"],
+                    action="DEMO_EVIDENCE_RESTORED",
+                    resource_type="EVIDENCE",
+                    resource_id=evidence_id,
+                    details=(
+                        f"Original evidence restored for " f"{selected_evidence}."
+                    ),
+                    outcome="SUCCESS",
+                )
+
+                st.success("Original evidence restored successfully.")
+
+            except Exception as error:
+                st.error(f"Could not restore evidence: {error}")
+
+    else:
+        st.info("No backup exists yet. Simulate tampering first.")
 
 
 def chain_of_custody(user):
@@ -3336,6 +3493,9 @@ def dashboard():
         pages.append(":material/group: User Management")
         pages.append(":material/assignment_ind: Case Assignments")
 
+    if user["role"] == "ADMIN":
+        pages.append(":material/science: Demo / Testing Tools")
+
     # Sidebar navigation
     selected_page = st.sidebar.radio("NAVIGATION", pages, key="navigation")
 
@@ -3426,6 +3586,10 @@ def dashboard():
         return
     elif selected_page == ":material/description: Court Documentation":
         court_documentation_page(user)
+        return
+
+    elif selected_page == ":material/science: Demo / Testing Tools":
+        demo_testing_tools_page(user)
         return
 
     # Dashboard is the default landing page.

@@ -1,11 +1,10 @@
-
 import sqlite3
 import hashlib
 from pathlib import Path
 from datetime import datetime, timezone
 from backend.auth import has_permission
 from backend.audit import record_audit_event
-
+from backend.blockchain_service import register_evidence_on_blockchain
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATABASE_PATH = PROJECT_ROOT / "database" / "evidence.db"
@@ -21,7 +20,6 @@ def calculate_sha256(file_path):
             sha256.update(chunk)
 
     return sha256.hexdigest()
-
 
 
 def register_evidence(
@@ -155,14 +153,68 @@ def register_evidence(
         connection.close()
 
     # Record the successful registration in the audit log.
+    # Record the successful registration in the audit log.
+    # Record the successful registration in the audit log.
     record_audit_event(
         username=current_user["username"],
         action="EVIDENCE_REGISTERED",
         resource_type="EVIDENCE",
         resource_id=evidence_id,
         details=f"Registered evidence file: {source_file.name}",
-        outcome="SUCCESS"
+        outcome="SUCCESS",
     )
 
-    return evidence_id
+    # Attempt blockchain registration without undoing SQLite registration.
+    try:
+        blockchain_result = register_evidence_on_blockchain(evidence_number, file_hash)
 
+        connection = sqlite3.connect(DATABASE_PATH)
+
+        try:
+            connection.execute(
+                """
+                UPDATE evidence
+                SET blockchain_status = 'CONFIRMED',
+                    blockchain_tx_hash = ?,
+                    blockchain_block_number = ?
+                WHERE id = ?
+            """,
+                (
+                    blockchain_result["transaction_hash"],
+                    blockchain_result["block_number"],
+                    evidence_id,
+                ),
+            )
+
+            connection.commit()
+
+        finally:
+            connection.close()
+
+        print("Blockchain registration successful!")
+
+    except Exception as error:
+        print("Blockchain registration failed:", error)
+
+        try:
+            connection = sqlite3.connect(DATABASE_PATH)
+
+            try:
+                connection.execute(
+                    """
+                    UPDATE evidence
+                    SET blockchain_status = 'FAILED'
+                    WHERE id = ?
+                """,
+                    (evidence_id,),
+                )
+
+                connection.commit()
+
+            finally:
+                connection.close()
+
+        except sqlite3.Error as database_error:
+            print("Could not update blockchain status:", database_error)
+
+    return evidence_id

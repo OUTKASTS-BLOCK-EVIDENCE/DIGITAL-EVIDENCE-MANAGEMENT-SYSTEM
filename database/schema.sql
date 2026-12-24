@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS evidence(
             'IN REVIEW',
             'ARCHIVED'
           )),
+    blockchain_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK(blockchain_status IN ('PENDING', 'CONFIRMED', 'FAILED')),
+
+    blockchain_tx_hash TEXT,
+
+    blockchain_block_number INTEGER,
     
     FOREIGN KEY (case_id)
         References cases(id)
@@ -87,6 +93,11 @@ CREATE TABLE IF NOT EXISTS custody_events(
     evidence_hash TEXT NOT NULL,
     previous_hash TEXT NOT NULL,
     event_hash TEXT NOT NULL,
+    blockchain_status TEXT NOT NULL DEFAULT 'PENDING'
+        CHECK(blockchain_status IN ('PENDING', 'CONFIRMED', 'FAILED')),
+
+    blockchain_tx_hash TEXT,
+    blockchain_block_number INTEGER,
 
     FOREIGN KEY (evidence_id)
         References evidence(id)
